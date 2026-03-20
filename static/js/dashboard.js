@@ -1,29 +1,92 @@
 // ============================================================
 // ReachLife Admin Dashboard - SPA Navigation
+// Uses jQuery Ajax for all API calls with full response handling
+// Callbacks: success, error (401/403/404/500/network), complete
 // ============================================================
 
-const contentArea = document.getElementById('content-area');
-let currentSection = 'users';
+var contentArea = $('#content-area');
+var currentSection = 'users';
+var USERS_PER_PAGE = 3;
+var PACKAGES_PER_PAGE = 4;
 
-// Initialize
-document.addEventListener('DOMContentLoaded', () => {
+// State
+var allUsers = [];
+var userPage = 1;
+var allPackages = [];
+var pkgPage = 1;
+var userPkgData = [];
+var userPkgPage = 1;
+var userPkgUser = null;
+var selectedPaymentMethod = null;
+
+// ========== Initialize ==========
+$(document).ready(function () {
+    setCurrentDate();
     loadUsers();
 });
+
+function setCurrentDate() {
+    $('#current-date').text(
+        new Date().toLocaleDateString('en-IN', {
+            weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
+        })
+    );
+}
+
+// ========== Common Ajax Helper ==========
+// Wraps $.ajax with standard error handling for all status codes
+function apiCall(options) {
+    var defaults = {
+        dataType: 'json',
+        beforeSend: function () {
+            if (options.showLoader !== false) showLoader();
+        },
+        error: function (xhr, status, error) {
+            var msg = 'Something went wrong';
+
+            if (xhr.status === 0) {
+                msg = 'Network error. Please check your connection.';
+            } else if (xhr.status === 401) {
+                msg = 'Session expired. Please login again.';
+                setTimeout(function () { window.location.href = '/login/'; }, 1500);
+            } else if (xhr.status === 403) {
+                msg = 'Access denied. You don\'t have permission.';
+            } else if (xhr.status === 404) {
+                msg = 'Data not found.';
+            } else if (xhr.status === 500) {
+                msg = 'Server error. Please try again later.';
+            } else if (status === 'timeout') {
+                msg = 'Request timed out. Please try again.';
+            } else if (status === 'parsererror') {
+                msg = 'Invalid response from server.';
+            }
+
+            // Show error in the content area
+            showError(msg);
+
+            // Call custom error handler if provided
+            if (options.onError) options.onError(xhr, status, error, msg);
+        },
+        timeout: 15000  // 15 second timeout
+    };
+
+    return $.ajax($.extend({}, defaults, options));
+}
 
 // ========== Navigation ==========
 function navigateTo(section, event) {
     if (event) event.preventDefault();
     currentSection = section;
 
-    // Update active nav
-    document.querySelectorAll('.nav-item[data-section]').forEach(item => {
-        item.classList.toggle('active', item.dataset.section === section);
+    $('.nav-item[data-section]').each(function () {
+        $(this).toggleClass('active', $(this).data('section') === section);
     });
 
-    // Close sidebar on mobile
-    document.getElementById('sidebar').classList.remove('open');
+    var names = { users: 'Users', packages: 'Packages', payments: 'Payments' };
+    $('#breadcrumb-current').text(names[section] || section);
 
-    // Load section
+    closeSidebar();
+
     switch (section) {
         case 'users': loadUsers(); break;
         case 'packages': loadPackages(); break;
@@ -32,306 +95,418 @@ function navigateTo(section, event) {
 }
 
 function toggleSidebar() {
-    document.getElementById('sidebar').classList.toggle('open');
+    $('#sidebar').toggleClass('open');
+    $('#sidebar-overlay').toggleClass('show');
+}
+
+function closeSidebar() {
+    $('#sidebar').removeClass('open');
+    $('#sidebar-overlay').removeClass('show');
 }
 
 function showLoader() {
-    contentArea.innerHTML = `
-        <div class="loading-spinner">
-            <div class="spinner"></div>
-            <p>Loading...</p>
-        </div>`;
+    contentArea.html(
+        '<div class="loading-spinner">' +
+        '    <div class="spinner"></div>' +
+        '    <p>Loading...</p>' +
+        '</div>'
+    );
+}
+
+// ========== Pagination Helper ==========
+function renderPagination(totalItems, perPage, currentPage, onPageClick) {
+    var totalPages = Math.ceil(totalItems / perPage);
+    if (totalPages <= 1) return '';
+
+    var start = (currentPage - 1) * perPage + 1;
+    var end = Math.min(currentPage * perPage, totalItems);
+    var buttons = '';
+
+    buttons += '<button class="pagination-btn" onclick="' + onPageClick + '(' + (currentPage - 1) + ')" ' + (currentPage === 1 ? 'disabled' : '') + '><i class="fas fa-chevron-left"></i></button>';
+
+    for (var i = 1; i <= totalPages; i++) {
+        if (totalPages > 7) {
+            if (i === 1 || i === totalPages || (i >= currentPage - 1 && i <= currentPage + 1)) {
+                buttons += '<button class="pagination-btn ' + (i === currentPage ? 'active' : '') + '" onclick="' + onPageClick + '(' + i + ')">' + i + '</button>';
+            } else if (i === currentPage - 2 || i === currentPage + 2) {
+                buttons += '<span class="pagination-btn" style="border:none;cursor:default;">...</span>';
+            }
+        } else {
+            buttons += '<button class="pagination-btn ' + (i === currentPage ? 'active' : '') + '" onclick="' + onPageClick + '(' + i + ')">' + i + '</button>';
+        }
+    }
+
+    buttons += '<button class="pagination-btn" onclick="' + onPageClick + '(' + (currentPage + 1) + ')" ' + (currentPage === totalPages ? 'disabled' : '') + '><i class="fas fa-chevron-right"></i></button>';
+    buttons += '<span class="pagination-info">' + start + '-' + end + ' of ' + totalItems + '</span>';
+
+    return '<div class="pagination">' + buttons + '</div>';
 }
 
 // ========== USERS Section ==========
-async function loadUsers() {
-    showLoader();
-    try {
-        const res = await fetch('/api/users/');
-        const data = await res.json();
-        if (data.success) {
-            renderUsers(data.users);
-        }
-    } catch (err) {
-        contentArea.innerHTML = '<div class="empty-state"><i class="fas fa-exclamation-triangle"></i><h3>Failed to load users</h3></div>';
-    }
-}
+function loadUsers() {
+    apiCall({
+        url: '/api/users/',
+        type: 'GET',
 
-function renderUsers(users) {
-    let rows = '';
-    users.forEach(u => {
-        const badgeClass = u.status === 'active' ? 'badge-active' : 'badge-inactive';
-        rows += `
-            <tr>
-                <td><strong>${escapeHtml(u.name)}</strong></td>
-                <td>${escapeHtml(u.email)}</td>
-                <td>${escapeHtml(u.phone)}</td>
-                <td>${escapeHtml(u.city)}</td>
-                <td>${formatDate(u.joined)}</td>
-                <td><span class="badge ${badgeClass}">${u.status}</span></td>
-                <td>
-                    <button class="btn-icon" onclick="viewUserPackages(${u.id})" title="View Packages">
-                        <i class="fas fa-suitcase-rolling"></i>
-                    </button>
-                </td>
-            </tr>`;
-    });
-
-    contentArea.innerHTML = `
-        <div class="content-fade-in">
-            <div class="section-header">
-                <div class="section-title">
-                    <i class="fas fa-users"></i>
-                    <div>
-                        <h2>Users</h2>
-                        <p>${users.length} registered users</p>
-                    </div>
-                </div>
-                <div class="search-box">
-                    <i class="fas fa-search"></i>
-                    <input type="text" placeholder="Search users..." oninput="searchUsers(this.value)" id="user-search">
-                </div>
-            </div>
-            <div class="data-table-wrapper">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Name</th>
-                            <th>Email</th>
-                            <th>Phone</th>
-                            <th>City</th>
-                            <th>Joined</th>
-                            <th>Status</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody id="users-tbody">
-                        ${rows}
-                    </tbody>
-                </table>
-            </div>
-        </div>`;
-}
-
-let searchTimeout;
-function searchUsers(query) {
-    clearTimeout(searchTimeout);
-    searchTimeout = setTimeout(async () => {
-        try {
-            const res = await fetch(`/api/users/?search=${encodeURIComponent(query)}`);
-            const data = await res.json();
-            if (data.success) {
-                let rows = '';
-                data.users.forEach(u => {
-                    const badgeClass = u.status === 'active' ? 'badge-active' : 'badge-inactive';
-                    rows += `
-                        <tr>
-                            <td><strong>${escapeHtml(u.name)}</strong></td>
-                            <td>${escapeHtml(u.email)}</td>
-                            <td>${escapeHtml(u.phone)}</td>
-                            <td>${escapeHtml(u.city)}</td>
-                            <td>${formatDate(u.joined)}</td>
-                            <td><span class="badge ${badgeClass}">${u.status}</span></td>
-                            <td>
-                                <button class="btn-icon" onclick="viewUserPackages(${u.id})" title="View Packages">
-                                    <i class="fas fa-suitcase-rolling"></i>
-                                </button>
-                            </td>
-                        </tr>`;
-                });
-                const tbody = document.getElementById('users-tbody');
-                if (tbody) tbody.innerHTML = rows || '<tr><td colspan="7"><div class="empty-state"><i class="fas fa-search"></i><h3>No users found</h3></div></td></tr>';
+        success: function (response) {
+            if (response.success) {
+                allUsers = response.users;
+                userPage = 1;
+                renderUsers(allUsers, userPage);
+                updateNavBadge('users', response.users.length);
+            } else {
+                showError(response.message || 'Failed to load users');
             }
-        } catch (err) {}
-    }, 300);
-}
+        },
 
-// ========== User Packages (hides user details, shows packages) ==========
-async function viewUserPackages(userId) {
-    showLoader();
-    try {
-        const [userRes, pkgRes] = await Promise.all([
-            fetch(`/api/users/${userId}/`),
-            fetch(`/api/users/${userId}/packages/`)
-        ]);
-        const userData = await userRes.json();
-        const pkgData = await pkgRes.json();
-
-        if (userData.success && pkgData.success) {
-            renderUserPackages(userData.user, pkgData.packages);
+        error: function (xhr, status, error, msg) {
+            // Default error already shown by apiCall
+            console.error('Load users failed:', status, error);
         }
-    } catch (err) {
-        contentArea.innerHTML = '<div class="empty-state"><i class="fas fa-exclamation-triangle"></i><h3>Failed to load data</h3></div>';
-    }
+    });
 }
 
-function renderUserPackages(user, packages) {
-    let pkgCards = '';
-    if (packages.length === 0) {
-        pkgCards = `
-            <div class="empty-state">
-                <i class="fas fa-suitcase-rolling"></i>
-                <h3>No packages found</h3>
-                <p>This user hasn't booked any packages yet.</p>
-            </div>`;
-    } else {
-        packages.forEach(pkg => {
-            const badgeClass = pkg.status === 'confirmed' ? 'badge-confirmed' : pkg.status === 'pending' ? 'badge-pending' : 'badge-cancelled';
-            const inclusions = pkg.inclusions.map(i => `<span class="inclusion-tag">${escapeHtml(i)}</span>`).join('');
-            pkgCards += `
-                <div class="card">
-                    <div class="card-header">
-                        <div>
-                            <div class="card-title">${escapeHtml(pkg.name)}</div>
-                            <div class="card-subtitle">${escapeHtml(pkg.destination)}</div>
-                        </div>
-                        <span class="badge ${badgeClass}">${pkg.status}</span>
-                    </div>
-                    <div class="card-body">
-                        <div class="card-info-row"><i class="fas fa-calendar"></i> ${formatDate(pkg.start_date)} - ${formatDate(pkg.end_date)}</div>
-                        <div class="card-info-row"><i class="fas fa-clock"></i> ${escapeHtml(pkg.duration)}</div>
-                        <div class="inclusions">${inclusions}</div>
-                    </div>
-                    <div class="card-footer">
-                        <div class="card-price">₹${pkg.price.toLocaleString('en-IN')} <span>per person</span></div>
-                    </div>
-                </div>`;
-        });
-    }
-
-    contentArea.innerHTML = `
-        <div class="content-fade-in">
-            <button class="back-btn" onclick="loadUsers()">
-                <i class="fas fa-arrow-left"></i> Back to Users
-            </button>
-            <div class="section-header">
-                <div class="section-title">
-                    <i class="fas fa-suitcase-rolling"></i>
-                    <div>
-                        <h2>Packages for ${escapeHtml(user.name)}</h2>
-                        <p>${packages.length} package(s) found</p>
-                    </div>
-                </div>
-            </div>
-            <div class="cards-grid">
-                ${pkgCards}
-            </div>
-        </div>`;
+function renderUserCards(users) {
+    var cards = '';
+    $.each(users, function (idx, u) {
+        var badgeClass = u.status === 'active' ? 'badge-active' : 'badge-inactive';
+        var avatarClass = 'avatar-' + ((u.id % 5) + 1);
+        var initials = u.name.split(' ').map(function (n) { return n[0]; }).join('').toUpperCase();
+        cards +=
+            '<div class="user-card">' +
+            '    <div class="user-card-left">' +
+            '        <div class="user-mini-avatar ' + avatarClass + '">' + initials + '</div>' +
+            '        <div class="user-card-info">' +
+            '            <span class="user-card-name">' + escapeHtml(u.name) + '</span>' +
+            '            <span class="user-card-email">' + escapeHtml(u.email) + '</span>' +
+            '        </div>' +
+            '    </div>' +
+            '    <div class="user-card-details">' +
+            '        <div class="user-card-detail"><i class="fas fa-phone"></i><span>' + escapeHtml(u.phone) + '</span></div>' +
+            '        <div class="user-card-detail"><i class="fas fa-map-marker-alt"></i><span>' + escapeHtml(u.city) + '</span></div>' +
+            '        <div class="user-card-detail"><i class="fas fa-calendar-alt"></i><span>' + formatDate(u.joined) + '</span></div>' +
+            '    </div>' +
+            '    <div class="user-card-right">' +
+            '        <span class="badge ' + badgeClass + '">' + u.status + '</span>' +
+            '        <button class="btn-view-pkg" onclick="viewUserPackages(' + u.id + ')">' +
+            '            <i class="fas fa-suitcase-rolling"></i> View Packages' +
+            '        </button>' +
+            '    </div>' +
+            '</div>';
+    });
+    return cards;
 }
 
-// ========== PACKAGES Section (All Packages) ==========
-async function loadPackages() {
-    showLoader();
-    try {
-        const res = await fetch('/api/packages/');
-        const data = await res.json();
-        if (data.success) {
-            renderAllPackages(data.packages);
+function goToUserPage(page) {
+    userPage = page;
+    var start = (page - 1) * USERS_PER_PAGE;
+    var paged = allUsers.slice(start, start + USERS_PER_PAGE);
+    $('#user-cards-list').html(renderUserCards(paged));
+    $('#user-pagination').html(renderPagination(allUsers.length, USERS_PER_PAGE, page, 'goToUserPage'));
+    $('html, body').animate({ scrollTop: $('#user-cards-list').offset().top - 80 }, 300);
+}
+
+function renderUsers(users, page) {
+    var activeCount = users.filter(function (u) { return u.status === 'active'; }).length;
+    var inactiveCount = users.filter(function (u) { return u.status === 'inactive'; }).length;
+
+    var start = (page - 1) * USERS_PER_PAGE;
+    var pagedUsers = users.slice(start, start + USERS_PER_PAGE);
+    var userCards = renderUserCards(pagedUsers);
+    var pagination = renderPagination(users.length, USERS_PER_PAGE, page, 'goToUserPage');
+
+    contentArea.html(
+        '<div class="content-fade-in">' +
+        '    <div class="overview-row">' +
+        '        <div class="welcome-banner">' +
+        '            <h1>Welcome back, Admin</h1>' +
+        '            <p>Overview of users & bookings</p>' +
+        '        </div>' +
+        '        <div class="stats-row">' +
+        '            <div class="stat-card"><div class="stat-icon blue"><i class="fas fa-users"></i></div><div class="stat-info"><h4>' + users.length + '</h4><p>Total Users</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon green"><i class="fas fa-user-check"></i></div><div class="stat-info"><h4>' + activeCount + '</h4><p>Active</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon orange"><i class="fas fa-user-clock"></i></div><div class="stat-info"><h4>' + inactiveCount + '</h4><p>Inactive</p></div></div>' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="section-header">' +
+        '        <div class="section-title">' +
+        '            <div class="section-title-icon"><i class="fas fa-users"></i></div>' +
+        '            <div><h2>User Directory</h2><p>' + users.length + ' registered users</p></div>' +
+        '        </div>' +
+        '        <div class="search-box">' +
+        '            <i class="fas fa-search"></i>' +
+        '            <input type="text" placeholder="Search by name or email..." id="user-search">' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="user-cards-list" id="user-cards-list">' + userCards + '</div>' +
+        '    <div id="user-pagination">' + pagination + '</div>' +
+        '</div>'
+    );
+
+    // Bind search with debounce using jQuery
+    var searchTimer;
+    $(document).off('input', '#user-search').on('input', '#user-search', function () {
+        var query = $(this).val();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () { searchUsers(query); }, 300);
+    });
+}
+
+function searchUsers(query) {
+    apiCall({
+        url: '/api/users/',
+        type: 'GET',
+        data: { search: query },
+        showLoader: false,  // Don't replace content with loader during search
+
+        success: function (response) {
+            if (response.success) {
+                allUsers = response.users;
+                userPage = 1;
+                var paged = response.users.slice(0, USERS_PER_PAGE);
+                $('#user-cards-list').html(
+                    response.users.length
+                        ? renderUserCards(paged)
+                        : '<div class="empty-state"><i class="fas fa-search"></i><h3>No users found</h3><p>Try a different search term</p></div>'
+                );
+                $('#user-pagination').html(renderPagination(response.users.length, USERS_PER_PAGE, 1, 'goToUserPage'));
+            }
+        },
+
+        error: function () {
+            // Silent fail for search — don't replace content
+            console.error('Search failed');
         }
-    } catch (err) {
-        contentArea.innerHTML = '<div class="empty-state"><i class="fas fa-exclamation-triangle"></i><h3>Failed to load packages</h3></div>';
-    }
+    });
 }
 
-function renderAllPackages(packages) {
-    let cards = '';
-    packages.forEach(pkg => {
-        const badgeClass = pkg.status === 'confirmed' ? 'badge-confirmed' : pkg.status === 'pending' ? 'badge-pending' : 'badge-cancelled';
-        const inclusions = pkg.inclusions.map(i => `<span class="inclusion-tag">${escapeHtml(i)}</span>`).join('');
-        cards += `
-            <div class="card">
-                <div class="card-header">
-                    <div>
-                        <div class="card-title">${escapeHtml(pkg.name)}</div>
-                        <div class="card-subtitle">${escapeHtml(pkg.destination)}</div>
-                    </div>
-                    <span class="badge ${badgeClass}">${pkg.status}</span>
-                </div>
-                <div class="card-body">
-                    <div class="card-info-row"><i class="fas fa-user"></i> ${escapeHtml(pkg.user_name)}</div>
-                    <div class="card-info-row"><i class="fas fa-calendar"></i> ${formatDate(pkg.start_date)} - ${formatDate(pkg.end_date)}</div>
-                    <div class="card-info-row"><i class="fas fa-clock"></i> ${escapeHtml(pkg.duration)}</div>
-                    <div class="inclusions">${inclusions}</div>
-                </div>
-                <div class="card-footer">
-                    <div class="card-price">₹${pkg.price.toLocaleString('en-IN')} <span>per person</span></div>
-                </div>
-            </div>`;
+// ========== User Packages ==========
+function viewUserPackages(userId) {
+    $('#breadcrumb-current').text('User Packages');
+
+    // Parallel Ajax calls using $.when
+    var userReq = $.ajax({ url: '/api/users/' + userId + '/', dataType: 'json', timeout: 15000 });
+    var pkgReq = $.ajax({ url: '/api/users/' + userId + '/packages/', dataType: 'json', timeout: 15000 });
+
+    showLoader();
+
+    $.when(userReq, pkgReq).then(
+        // BOTH succeed
+        function (userResult, pkgResult) {
+            var userData = userResult[0];
+            var pkgData = pkgResult[0];
+
+            if (userData.success && pkgData.success) {
+                userPkgUser = userData.user;
+                userPkgData = pkgData.packages;
+                userPkgPage = 1;
+                renderUserPackages(userData.user, pkgData.packages, 1);
+            } else {
+                showError(userData.message || pkgData.message || 'Failed to load data');
+            }
+        },
+        // ANY fails
+        function (xhr, status, error) {
+            if (xhr.status === 401) {
+                showError('Session expired. Redirecting to login...');
+                setTimeout(function () { window.location.href = '/login/'; }, 1500);
+            } else if (xhr.status === 404) {
+                showError('User not found');
+            } else {
+                showError('Failed to load user packages. Please try again.');
+            }
+        }
+    );
+}
+
+function goToUserPkgPage(page) {
+    userPkgPage = page;
+    renderUserPackages(userPkgUser, userPkgData, page);
+}
+
+function renderUserPackages(user, packages, page) {
+    var totalSpent = 0;
+    var confirmed = 0;
+    $.each(packages, function (i, p) {
+        if (p.status !== 'cancelled') totalSpent += p.price;
+        if (p.status === 'confirmed') confirmed++;
     });
 
-    contentArea.innerHTML = `
-        <div class="content-fade-in">
-            <div class="section-header">
-                <div class="section-title">
-                    <i class="fas fa-suitcase-rolling"></i>
-                    <div>
-                        <h2>All Packages</h2>
-                        <p>${packages.length} holiday packages</p>
-                    </div>
-                </div>
-            </div>
-            <div class="cards-grid">
-                ${cards}
-            </div>
-        </div>`;
+    var pkgCards = '';
+    if (packages.length === 0) {
+        pkgCards = '<div class="empty-state"><i class="fas fa-suitcase-rolling"></i><h3>No packages found</h3><p>This user hasn\'t booked any holiday packages yet.</p></div>';
+    } else {
+        var start = (page - 1) * PACKAGES_PER_PAGE;
+        var paged = packages.slice(start, start + PACKAGES_PER_PAGE);
+        pkgCards = renderPackageCards(paged, false);
+    }
+
+    var pagination = renderPagination(packages.length, PACKAGES_PER_PAGE, page, 'goToUserPkgPage');
+
+    contentArea.html(
+        '<div class="content-fade-in">' +
+        '    <button class="back-btn" onclick="loadUsers()"><i class="fas fa-arrow-left"></i> Back to Users</button>' +
+        '    <div class="overview-row">' +
+        '        <div class="stats-row">' +
+        '            <div class="stat-card"><div class="stat-icon cyan"><i class="fas fa-suitcase-rolling"></i></div><div class="stat-info"><h4>' + packages.length + '</h4><p>Total Packages</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon green"><i class="fas fa-check-circle"></i></div><div class="stat-info"><h4>' + confirmed + '</h4><p>Confirmed</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon purple"><i class="fas fa-rupee-sign"></i></div><div class="stat-info"><h4>' + formatCurrency(totalSpent) + '</h4><p>Total Spend</p></div></div>' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="section-header">' +
+        '        <div class="section-title">' +
+        '            <div class="section-title-icon"><i class="fas fa-suitcase-rolling"></i></div>' +
+        '            <div><h2>Packages for ' + escapeHtml(user.name) + '</h2><p>' + packages.length + ' package(s) booked</p></div>' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="cards-grid">' + pkgCards + '</div>' +
+        pagination +
+        '</div>'
+    );
+}
+
+// ========== PACKAGES Section ==========
+function loadPackages() {
+    apiCall({
+        url: '/api/packages/',
+        type: 'GET',
+
+        success: function (response) {
+            if (response.success) {
+                allPackages = response.packages;
+                pkgPage = 1;
+                renderAllPackages(response.packages, 1);
+                updateNavBadge('packages', response.packages.length);
+            } else {
+                showError(response.message || 'Failed to load packages');
+            }
+        }
+    });
+}
+
+function goToPkgPage(page) {
+    pkgPage = page;
+    renderAllPackages(allPackages, page);
+}
+
+function renderAllPackages(packages, page) {
+    var confirmed = 0, pending = 0, totalRevenue = 0;
+    $.each(packages, function (i, p) {
+        if (p.status === 'confirmed') confirmed++;
+        if (p.status === 'pending') pending++;
+        if (p.status !== 'cancelled') totalRevenue += p.price;
+    });
+
+    var start = (page - 1) * PACKAGES_PER_PAGE;
+    var pagedPkgs = packages.slice(start, start + PACKAGES_PER_PAGE);
+    var cards = renderPackageCards(pagedPkgs, true);
+    var pagination = renderPagination(packages.length, PACKAGES_PER_PAGE, page, 'goToPkgPage');
+
+    contentArea.html(
+        '<div class="content-fade-in">' +
+        '    <div class="overview-row">' +
+        '        <div class="stats-row">' +
+        '            <div class="stat-card"><div class="stat-icon blue"><i class="fas fa-suitcase-rolling"></i></div><div class="stat-info"><h4>' + packages.length + '</h4><p>Total</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon green"><i class="fas fa-check-circle"></i></div><div class="stat-info"><h4>' + confirmed + '</h4><p>Confirmed</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon orange"><i class="fas fa-hourglass-half"></i></div><div class="stat-info"><h4>' + pending + '</h4><p>Pending</p></div></div>' +
+        '            <div class="stat-card"><div class="stat-icon purple"><i class="fas fa-rupee-sign"></i></div><div class="stat-info"><h4>' + formatCurrency(totalRevenue) + '</h4><p>Revenue</p></div></div>' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="section-header">' +
+        '        <div class="section-title">' +
+        '            <div class="section-title-icon"><i class="fas fa-suitcase-rolling"></i></div>' +
+        '            <div><h2>All Holiday Packages</h2><p>' + packages.length + ' packages across all users</p></div>' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="cards-grid">' + cards + '</div>' +
+        pagination +
+        '</div>'
+    );
+}
+
+function renderPackageCards(packages, showUser) {
+    var cards = '';
+    $.each(packages, function (i, pkg) {
+        var badgeClass = pkg.status === 'confirmed' ? 'badge-confirmed' : pkg.status === 'pending' ? 'badge-pending' : 'badge-cancelled';
+        var inclusions = pkg.inclusions.map(function (inc) { return '<span class="inclusion-tag">' + escapeHtml(inc) + '</span>'; }).join('');
+        var userRow = showUser && pkg.user_name ? '<div class="card-info-row"><i class="fas fa-user"></i> ' + escapeHtml(pkg.user_name) + '</div>' : '';
+
+        cards +=
+            '<div class="card">' +
+            '    <div class="card-header">' +
+            '        <div class="card-header-left">' +
+            '            <div class="card-destination-icon"><i class="fas fa-map-marker-alt"></i></div>' +
+            '            <div>' +
+            '                <div class="card-title">' + escapeHtml(pkg.name) + '</div>' +
+            '                <div class="card-subtitle"><i class="fas fa-map-pin"></i> ' + escapeHtml(pkg.destination) + '</div>' +
+            '            </div>' +
+            '        </div>' +
+            '        <span class="badge ' + badgeClass + '">' + pkg.status + '</span>' +
+            '    </div>' +
+            '    <div class="card-body">' +
+            userRow +
+            '        <div class="card-info-row"><i class="fas fa-calendar-alt"></i> ' + formatDate(pkg.start_date) + ' - ' + formatDate(pkg.end_date) + '</div>' +
+            '        <div class="card-info-row"><i class="fas fa-clock"></i> ' + escapeHtml(pkg.duration) + '</div>' +
+            '        <div class="inclusions">' + inclusions + '</div>' +
+            '    </div>' +
+            '    <div class="card-footer">' +
+            '        <div class="card-price">' + formatCurrency(pkg.price) + ' <span>per person</span></div>' +
+            '    </div>' +
+            '</div>';
+    });
+    return cards;
 }
 
 // ========== PAYMENTS Section ==========
-let selectedPaymentMethod = null;
+function loadPayments() {
+    apiCall({
+        url: '/api/payments/options/',
+        type: 'GET',
 
-async function loadPayments() {
-    showLoader();
-    try {
-        const res = await fetch('/api/payments/options/');
-        const data = await res.json();
-        if (data.success) {
-            renderPayments(data.options);
+        success: function (response) {
+            if (response.success) {
+                renderPayments(response.options);
+            } else {
+                showError(response.message || 'Failed to load payment options');
+            }
         }
-    } catch (err) {
-        contentArea.innerHTML = '<div class="empty-state"><i class="fas fa-exclamation-triangle"></i><h3>Failed to load payment options</h3></div>';
-    }
+    });
 }
 
 function getPaymentIcon(iconType) {
-    const icons = {
+    var icons = {
         upi: 'fas fa-mobile-alt',
         card: 'fas fa-credit-card',
         bank: 'fas fa-university',
         wallet: 'fas fa-wallet',
-        emi: 'fas fa-calendar-check',
+        emi: 'fas fa-calendar-check'
     };
     return icons[iconType] || 'fas fa-money-bill';
 }
 
 function renderPayments(options) {
-    let optionCards = '';
-    options.forEach(opt => {
-        optionCards += `
-            <div class="payment-option" id="pay-opt-${opt.id}" onclick="selectPayment('${opt.id}')">
-                <div class="payment-icon ${opt.icon}">
-                    <i class="${getPaymentIcon(opt.icon)}"></i>
-                </div>
-                <h3>${escapeHtml(opt.name)}</h3>
-                <p>${escapeHtml(opt.description)}</p>
-            </div>`;
+    var optionCards = '';
+    $.each(options, function (i, opt) {
+        optionCards +=
+            '<div class="payment-option" id="pay-opt-' + opt.id + '" onclick="selectPayment(\'' + opt.id + '\')">' +
+            '    <div class="payment-icon ' + opt.icon + '"><i class="' + getPaymentIcon(opt.icon) + '"></i></div>' +
+            '    <h3>' + escapeHtml(opt.name) + '</h3>' +
+            '    <p>' + escapeHtml(opt.description) + '</p>' +
+            '</div>';
     });
 
-    contentArea.innerHTML = `
-        <div class="content-fade-in">
-            <div class="section-header">
-                <div class="section-title">
-                    <i class="fas fa-credit-card"></i>
-                    <div>
-                        <h2>Payment</h2>
-                        <p>Choose a payment method to proceed</p>
-                    </div>
-                </div>
-            </div>
-            <div class="payment-options-grid">
-                ${optionCards}
-            </div>
-            <div id="payment-form-container"></div>
-        </div>`;
+    contentArea.html(
+        '<div class="content-fade-in">' +
+        '    <div class="section-header">' +
+        '        <div class="section-title">' +
+        '            <div class="section-title-icon"><i class="fas fa-credit-card"></i></div>' +
+        '            <div><h2>Payment Gateway</h2><p>Select a payment method to proceed</p></div>' +
+        '        </div>' +
+        '    </div>' +
+        '    <div class="payment-options-grid">' + optionCards + '</div>' +
+        '    <div id="payment-form-container"></div>' +
+        '</div>'
+    );
 
     selectedPaymentMethod = null;
 }
@@ -339,167 +514,158 @@ function renderPayments(options) {
 function selectPayment(methodId) {
     selectedPaymentMethod = methodId;
 
-    // Update selected state
-    document.querySelectorAll('.payment-option').forEach(el => el.classList.remove('selected'));
-    document.getElementById(`pay-opt-${methodId}`).classList.add('selected');
+    $('.payment-option').removeClass('selected');
+    $('#pay-opt-' + methodId).addClass('selected');
 
-    // Render form
-    const formContainer = document.getElementById('payment-form-container');
-    let formHtml = '';
-
+    var formHtml = '';
     switch (methodId) {
         case 'upi':
-            formHtml = `
-                <div class="form-group">
-                    <label>UPI ID</label>
-                    <input type="text" id="pay-upi-id" placeholder="yourname@upi">
-                </div>`;
+            formHtml = '<div class="form-group"><label>UPI ID</label><input type="text" id="pay-upi-id" placeholder="yourname@upi"></div>';
             break;
         case 'card':
-            formHtml = `
-                <div class="form-group">
-                    <label>Name on Card</label>
-                    <input type="text" id="pay-card-name" placeholder="John Doe">
-                </div>
-                <div class="form-group">
-                    <label>Card Number</label>
-                    <input type="text" id="pay-card-number" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatCardNumber(this)">
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>Expiry Date</label>
-                        <input type="text" id="pay-card-expiry" placeholder="MM/YY" maxlength="5" oninput="formatExpiry(this)">
-                    </div>
-                    <div class="form-group">
-                        <label>CVV</label>
-                        <input type="password" id="pay-card-cvv" placeholder="•••" maxlength="4">
-                    </div>
-                </div>`;
+            formHtml =
+                '<div class="form-group"><label>Name on Card</label><input type="text" id="pay-card-name" placeholder="John Doe"></div>' +
+                '<div class="form-group"><label>Card Number</label><input type="text" id="pay-card-number" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatCardNumber(this)"></div>' +
+                '<div class="form-row">' +
+                '    <div class="form-group"><label>Expiry Date</label><input type="text" id="pay-card-expiry" placeholder="MM/YY" maxlength="5" oninput="formatExpiry(this)"></div>' +
+                '    <div class="form-group"><label>CVV</label><input type="password" id="pay-card-cvv" placeholder="CVV" maxlength="4"></div>' +
+                '</div>';
             break;
         case 'netbanking':
-            formHtml = `
-                <div class="form-group">
-                    <label>Select Bank</label>
-                    <select id="pay-bank">
-                        <option value="">Choose your bank</option>
-                        <option>State Bank of India</option>
-                        <option>HDFC Bank</option>
-                        <option>ICICI Bank</option>
-                        <option>Axis Bank</option>
-                        <option>Punjab National Bank</option>
-                        <option>Bank of Baroda</option>
-                        <option>Kotak Mahindra Bank</option>
-                    </select>
-                </div>`;
+            formHtml =
+                '<div class="form-group"><label>Select Bank</label>' +
+                '<select id="pay-bank"><option value="">Choose your bank</option>' +
+                '<option>State Bank of India</option><option>HDFC Bank</option><option>ICICI Bank</option>' +
+                '<option>Axis Bank</option><option>Punjab National Bank</option><option>Bank of Baroda</option>' +
+                '<option>Kotak Mahindra Bank</option></select></div>';
             break;
         case 'wallet':
-            formHtml = `
-                <div class="form-group">
-                    <label>Wallet Provider</label>
-                    <select id="pay-wallet">
-                        <option value="">Select wallet</option>
-                        <option>Paytm</option>
-                        <option>Amazon Pay</option>
-                        <option>Mobikwik</option>
-                        <option>Freecharge</option>
-                    </select>
-                </div>
-                <div class="form-group">
-                    <label>Mobile Number</label>
-                    <input type="tel" id="pay-mobile" placeholder="+91 98765 43210" maxlength="15">
-                </div>`;
+            formHtml =
+                '<div class="form-group"><label>Wallet Provider</label>' +
+                '<select id="pay-wallet"><option value="">Select wallet</option>' +
+                '<option>Paytm</option><option>Amazon Pay</option><option>Mobikwik</option><option>Freecharge</option></select></div>' +
+                '<div class="form-group"><label>Mobile Number</label><input type="tel" id="pay-mobile" placeholder="+91 98765 43210" maxlength="15"></div>';
             break;
         case 'emi':
-            formHtml = `
-                <div class="form-group">
-                    <label>Card Number</label>
-                    <input type="text" id="pay-emi-card" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatCardNumber(this)">
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>Expiry Date</label>
-                        <input type="text" id="pay-emi-expiry" placeholder="MM/YY" maxlength="5" oninput="formatExpiry(this)">
-                    </div>
-                    <div class="form-group">
-                        <label>CVV</label>
-                        <input type="password" id="pay-emi-cvv" placeholder="•••" maxlength="4">
-                    </div>
-                </div>
-                <div class="form-group">
-                    <label>EMI Tenure</label>
-                    <select id="pay-emi-tenure">
-                        <option value="">Select tenure</option>
-                        <option>3 Months (No Cost EMI)</option>
-                        <option>6 Months (No Cost EMI)</option>
-                        <option>9 Months</option>
-                        <option>12 Months</option>
-                    </select>
-                </div>`;
+            formHtml =
+                '<div class="form-group"><label>Card Number</label><input type="text" id="pay-emi-card" placeholder="1234 5678 9012 3456" maxlength="19" oninput="formatCardNumber(this)"></div>' +
+                '<div class="form-row">' +
+                '    <div class="form-group"><label>Expiry Date</label><input type="text" id="pay-emi-expiry" placeholder="MM/YY" maxlength="5" oninput="formatExpiry(this)"></div>' +
+                '    <div class="form-group"><label>CVV</label><input type="password" id="pay-emi-cvv" placeholder="CVV" maxlength="4"></div>' +
+                '</div>' +
+                '<div class="form-group"><label>EMI Tenure</label>' +
+                '<select id="pay-emi-tenure"><option value="">Select tenure</option>' +
+                '<option>3 Months (No Cost EMI)</option><option>6 Months (No Cost EMI)</option>' +
+                '<option>9 Months</option><option>12 Months</option></select></div>';
             break;
     }
 
-    formContainer.innerHTML = `
-        <div class="payment-form-area content-fade-in">
-            <h3><i class="fas fa-lock" style="color: #059669; margin-right: 8px; font-size: 14px;"></i>Secure Payment</h3>
-            ${formHtml}
-            <button class="btn-pay" onclick="processPayment()">
-                <i class="fas fa-shield-alt"></i> Pay Securely
-            </button>
-        </div>`;
+    $('#payment-form-container').html(
+        '<div class="payment-form-area content-fade-in">' +
+        '    <h3><i class="fas fa-lock" style="color: var(--success); margin-right: 10px; font-size: 15px;"></i>Secure Payment</h3>' +
+        formHtml +
+        '    <button class="btn-pay" id="btn-pay" onclick="processPayment()"><i class="fas fa-shield-alt"></i> Pay Securely</button>' +
+        '</div>'
+    );
 }
 
-async function processPayment() {
+function processPayment() {
     if (!selectedPaymentMethod) return;
 
-    const btn = document.querySelector('.btn-pay');
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Processing...';
+    var $btn = $('#btn-pay');
 
-    try {
-        const res = await fetch('/api/payments/process/', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ method: selectedPaymentMethod, amount: 25000 })
-        });
-        const data = await res.json();
+    $.ajax({
+        url: '/api/payments/process/',
+        type: 'POST',
+        contentType: 'application/json',
+        data: JSON.stringify({ method: selectedPaymentMethod, amount: 25000 }),
+        dataType: 'json',
+        timeout: 15000,
 
-        if (data.success) {
-            showSuccessModal(data.transaction_id, data.message);
+        beforeSend: function () {
+            $btn.prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i> Processing...');
+        },
+
+        success: function (response) {
+            if (response.success) {
+                showSuccessModal(response.transaction_id, response.message);
+            } else {
+                showPaymentError(response.message || 'Payment failed. Please try again.');
+                $btn.prop('disabled', false).html('<i class="fas fa-shield-alt"></i> Pay Securely');
+            }
+        },
+
+        error: function (xhr, status, error) {
+            var msg = 'Payment failed.';
+            if (xhr.status === 0) msg = 'Network error. Payment not processed.';
+            else if (xhr.status === 401) msg = 'Session expired. Please login again.';
+            else if (xhr.status === 500) msg = 'Server error. Your payment was not charged.';
+            else if (status === 'timeout') msg = 'Payment timed out. Please check your account before retrying.';
+
+            showPaymentError(msg);
+        },
+
+        complete: function () {
+            $btn.prop('disabled', false).html('<i class="fas fa-shield-alt"></i> Pay Securely');
         }
-    } catch (err) {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fas fa-shield-alt"></i> Pay Securely';
-    }
+    });
+}
+
+function showPaymentError(msg) {
+    // Show error below the pay button
+    var $container = $('#payment-form-container');
+    $container.find('.payment-error').remove();
+    $container.append(
+        '<div class="payment-error" style="margin-top:12px;padding:14px 18px;background:#fef2f2;border:1px solid #fecaca;border-radius:10px;color:#dc2626;font-size:14px;display:flex;align-items:center;gap:10px;">' +
+        '<i class="fas fa-exclamation-circle"></i> ' + escapeHtml(msg) +
+        '</div>'
+    );
 }
 
 function showSuccessModal(txnId, message) {
-    const modal = document.createElement('div');
-    modal.className = 'modal-overlay';
-    modal.innerHTML = `
-        <div class="modal">
-            <div class="modal-icon"><i class="fas fa-check"></i></div>
-            <h3>Payment Successful!</h3>
-            <p>${escapeHtml(message)}</p>
-            <div class="txn-id">${escapeHtml(txnId)}</div>
-            <button class="btn btn-primary" onclick="closeModal(this)" style="width: 100%;">Done</button>
-        </div>`;
-    document.body.appendChild(modal);
-}
+    var $modal = $(
+        '<div class="modal-overlay">' +
+        '    <div class="modal">' +
+        '        <div class="modal-icon"><i class="fas fa-check"></i></div>' +
+        '        <h3>Payment Successful!</h3>' +
+        '        <p>' + escapeHtml(message) + '</p>' +
+        '        <div class="txn-id">' + escapeHtml(txnId) + '</div>' +
+        '        <button class="btn btn-primary" style="width:100%;justify-content:center;" id="modal-done-btn">Done</button>' +
+        '    </div>' +
+        '</div>'
+    );
+    $('body').append($modal);
 
-function closeModal(btn) {
-    btn.closest('.modal-overlay').remove();
-    loadPayments();
+    $modal.on('click', '#modal-done-btn', function () {
+        $modal.remove();
+        loadPayments();
+    });
 }
 
 // ========== Helpers ==========
+function updateNavBadge(section, count) {
+    var $badge = $('#nav-badge-' + section);
+    $badge.text(count).addClass('visible');
+}
+
+function showError(msg) {
+    contentArea.html(
+        '<div class="empty-state">' +
+        '    <i class="fas fa-exclamation-triangle"></i>' +
+        '    <h3>' + escapeHtml(msg) + '</h3>' +
+        '    <p>Please try again</p>' +
+        '</div>'
+    );
+}
+
 function formatCardNumber(input) {
-    let value = input.value.replace(/\D/g, '');
+    var value = input.value.replace(/\D/g, '');
     value = value.replace(/(.{4})/g, '$1 ').trim();
     input.value = value;
 }
 
 function formatExpiry(input) {
-    let value = input.value.replace(/\D/g, '');
+    var value = input.value.replace(/\D/g, '');
     if (value.length >= 2) {
         value = value.substring(0, 2) + '/' + value.substring(2);
     }
@@ -507,12 +673,17 @@ function formatExpiry(input) {
 }
 
 function formatDate(dateStr) {
-    const d = new Date(dateStr);
+    var d = new Date(dateStr);
     return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function formatCurrency(amount) {
+    if (amount >= 100000) {
+        return '\u20B9' + (amount / 100000).toFixed(1) + 'L';
+    }
+    return '\u20B9' + amount.toLocaleString('en-IN');
+}
+
 function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    return $('<div>').text(text).html();
 }

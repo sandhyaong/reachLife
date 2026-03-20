@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="{% static 'css/login.css' %}">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
 </head>
 <body>
     <div class="login-container">
@@ -80,56 +81,73 @@
 
     <script>
         function togglePassword() {
-            const input = document.getElementById('password');
-            const icon = document.getElementById('eye-icon');
-            if (input.type === 'password') {
-                input.type = 'text';
-                icon.classList.replace('fa-eye', 'fa-eye-slash');
+            var $input = $('#password');
+            var $icon = $('#eye-icon');
+            if ($input.attr('type') === 'password') {
+                $input.attr('type', 'text');
+                $icon.removeClass('fa-eye').addClass('fa-eye-slash');
             } else {
-                input.type = 'password';
-                icon.classList.replace('fa-eye-slash', 'fa-eye');
+                $input.attr('type', 'password');
+                $icon.removeClass('fa-eye-slash').addClass('fa-eye');
             }
         }
 
-        async function handleLogin(e) {
+        function handleLogin(e) {
             e.preventDefault();
-            const btn = document.getElementById('btn-login');
-            const btnText = btn.querySelector('.btn-text');
-            const btnLoader = btn.querySelector('.btn-loader');
-            const errorDiv = document.getElementById('error-message');
-            const errorText = document.getElementById('error-text');
 
-            btn.disabled = true;
-            btnText.style.display = 'none';
-            btnLoader.style.display = 'inline-block';
-            errorDiv.style.display = 'none';
+            var $btn = $('#btn-login');
+            var $btnText = $btn.find('.btn-text');
+            var $btnLoader = $btn.find('.btn-loader');
+            var $errorDiv = $('#error-message');
+            var $errorText = $('#error-text');
 
-            const userId = document.getElementById('user_id').value;
-            const password = document.getElementById('password').value;
+            // Before send - show loader
+            $btn.prop('disabled', true);
+            $btnText.hide();
+            $btnLoader.show();
+            $errorDiv.hide();
 
-            try {
-                const response = await fetch('/api/login/', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user_id: userId, password: password })
-                });
+            $.ajax({
+                url: '/api/login/',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({
+                    user_id: $('#user_id').val(),
+                    password: $('#password').val()
+                }),
 
-                const data = await response.json();
+                // SUCCESS - HTTP 200
+                success: function(response) {
+                    if (response.success) {
+                        window.location.href = '/dashboard/';
+                    } else {
+                        $errorText.text(response.message || 'Login failed');
+                        $errorDiv.show();
+                    }
+                },
 
-                if (data.success) {
-                    window.location.href = '/dashboard/';
-                } else {
-                    errorText.textContent = data.message || 'Invalid credentials';
-                    errorDiv.style.display = 'flex';
+                // ERROR - HTTP 401, 500, network failure etc.
+                error: function(xhr, status, error) {
+                    if (xhr.status === 401) {
+                        var res = xhr.responseJSON;
+                        $errorText.text(res && res.message ? res.message : 'Invalid credentials');
+                    } else if (xhr.status === 0) {
+                        $errorText.text('Network error. Please check your connection.');
+                    } else if (xhr.status === 500) {
+                        $errorText.text('Server error. Please try again later.');
+                    } else {
+                        $errorText.text('Something went wrong. Please try again.');
+                    }
+                    $errorDiv.show();
+                },
+
+                // COMPLETE - runs after success OR error (like finally)
+                complete: function() {
+                    $btn.prop('disabled', false);
+                    $btnText.show();
+                    $btnLoader.hide();
                 }
-            } catch (err) {
-                errorText.textContent = 'Network error. Please try again.';
-                errorDiv.style.display = 'flex';
-            } finally {
-                btn.disabled = false;
-                btnText.style.display = 'inline-block';
-                btnLoader.style.display = 'none';
-            }
+            });
         }
     </script>
 </body>
